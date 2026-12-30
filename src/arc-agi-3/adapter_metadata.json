@@ -25,7 +25,7 @@
         "parity_matching_agents": null,
         "parity_unmatching_agents": null,
         "parity_costs": null,
-        "notes": "Draft migration of harbor-framework/harbor#2728. 25 pinned games; oracle coverage and model parity are separate. Not published to the registry. Baseline actions are verifier-only scoring metadata, injected after the agent finishes; public runtime HTTP logs omit them. Matched model parity awaits maintainer agreement."
+        "notes": "Draft migration of harbor-framework/harbor#2728. 25 pinned games; oracle coverage and model parity are separate. Not published to the registry. Baseline actions are verifier-only scoring metadata, packaged in the separate verifier image; public runtime HTTP logs omit them. Matched model parity awaits maintainer agreement."
       }
     ]
   }

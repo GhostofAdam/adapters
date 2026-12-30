@@ -35,14 +35,13 @@ needed. Divided by actual actions when judging how economically the agent played
 is the win rate.
 
 **Efficiency** — how economically the agent played, on a 0-to-1 scale. Levels
-count for more the deeper they are, beating the baseline earns no extra credit,
-and levels the agent never reached still count against it — so the way to score
-well is to clear more levels, deeper, without flailing.
+carry increasing weights. Each level can earn up to 1.15 times its weight.
+The game caps the weighted mean at the share of total weight cleared with a positive score.
 
 **Trial** — one attempt by one agent at one game.
 
 **Task** — the packaged form of a game that the benchmark runs: the instruction,
-the two container definitions, and the verifier.
+the agent and game services, and the separate verifier image.
 
 **Verifier** — the step that runs after the agent stops and turns the game's
 recorded progress into score, win, and efficiency.

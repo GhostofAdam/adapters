@@ -1,6 +1,8 @@
 import importlib.util
 import json
+import subprocess
 import threading
+import tomllib
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -63,6 +65,20 @@ def test_generates_all_pinned_tasks(tmp_path):
         task = tmp_path / game["game_id"]
         for name in ["task.toml", "instruction.md", "solution/solve.sh", "tests/test.sh"]:
             assert (task / name).is_file()
+        assert not list(task.rglob("*.pyc"))
+        assert not (task / "environment/arc-runtime-env/.ruff_cache").exists()
+        config = tomllib.loads((task / "task.toml").read_text())
+        assert config["artifacts"] == [
+            {"service": "game", "source": str(path)}
+            for path in (verifier.ACTION_LOG, verifier.SNAPSHOT)
+        ]
+        assert config["verifier"]["environment_mode"] == "separate"
+        assert config["verifier"]["environment"]["network_mode"] == "no-network"
+        assert "docker_image" not in config["verifier"]["environment"]
+        assert config["verifier"]["collect"][0]["service"] == "game"
+        assert "COPY . /tests/" in (task / "tests/Dockerfile").read_text()
+        compose = (task / "environment/docker-compose.yaml").read_text()
+        assert "volumes:" not in compose and "HOST_AGENT_LOGS_PATH" not in compose
         scoring = json.loads((task / "tests/scoring.json").read_text())
         assert len(scoring["baseline_actions"]) == game["total_levels"]
         assert not (task / "environment/harness-assets/scoring.json").exists()
@@ -106,7 +122,18 @@ def test_runtime_api_and_verifier(game, runtime, tmp_path):
 @pytest.mark.parametrize("trajectory", ORACLES, ids=lambda p: p.stem)
 def test_oracle_replay(trajectory, runtime):
     _, url = runtime(trajectory.stem)
-    assert oracle.replay(trajectory, url)["state"] == "win"
+    progress = oracle.replay(trajectory, url)
+    assert progress["state"] == "win"
+    if trajectory.stem == "cd82-fb555c5d":
+        baseline = json.loads(
+            (RUNTIME_DIR / "games" / trajectory.stem / "metadata.json").read_text()
+        )
+        assert progress["actions_per_level"] == [47, 32, 36, 28, 18, 16]
+        assert verifier.reward(progress, baseline["baseline_actions"], 6) == {
+            "score": 6,
+            "is_win": 1,
+            "efficiency": 0.8364,
+        }
 
 
 @pytest.mark.parametrize(
@@ -117,7 +144,11 @@ def test_oracle_replay(trajectory, runtime):
         ([20, 40], [10, 20], 2, "win", 0.25),
         ([10], [10, 20], 2, "not_finished", 0.3333),
         ([], [10, 20], 2, "game_over", 0.0),
-        ([0], [10], 1, "win", 1.0),
+        ([0], [10], 1, "win", 0.0),
+        ([20, 40], [21, 20], 2, "win", 0.5342),  # 1.1025 earns a bonus
+        ([1, 40], [10, 20], 2, "win", 0.55),  # first level capped at 1.15
+        ([1], [10, 20], 2, "not_finished", 0.3333),  # positive-weight cap
+        ([0, 1], [10, 20], 2, "win", 0.6667),
         ([1, 1], [1], 1, "win", 1.0),
     ],
 )
@@ -146,3 +177,91 @@ def test_transport_error_does_not_leave_a_zero_score(tmp_path):
 def test_missing_oracle_is_not_a_pass(tmp_path):
     with pytest.raises(FileNotFoundError, match="No validated oracle"):
         oracle.replay(tmp_path / "missing.json", "http://127.0.0.1:1")
+
+
+def test_collect_and_offline_verify(runtime, tmp_path, monkeypatch):
+    game_id = "cd82-fb555c5d"
+    _, url = runtime(game_id)
+    task = tmp_path / "tasks" / game_id
+    ArcAgi3Adapter(task.parent, task_ids=[game_id]).run()
+    snapshot = tmp_path / "snapshot.json"
+    hook = tomllib.loads((task / "task.toml").read_text())["verifier"]["collect"][0]["command"]
+    command = hook.replace("http://127.0.0.1:8000", url).replace(
+        str(verifier.SNAPSHOT), str(snapshot)
+    )
+    subprocess.run(["sh", "-ec", command], check=True)
+    log = tmp_path / game_id / "logs" / "action_log.jsonl"
+    assert log.is_file() and log.with_name("frames.bin").is_file()
+    monkeypatch.setattr(
+        verifier, "urlopen", lambda *a, **kw: pytest.fail("Offline verifier used HTTP")
+    )
+    scoring = task / "tests/scoring.json"
+    for action_log in [log, tmp_path / "absent-log"]:
+        result = verifier.verify(
+            None, scoring, tmp_path / "output", snapshot=snapshot, action_log=action_log
+        )
+        assert result == {"score": 0, "is_win": 0, "efficiency": 0.0}
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "missing_snapshot",
+        "invalid_json",
+        "health_ok",
+        "game_id",
+        "progress_ok",
+        "state",
+        "levels_completed",
+        "total_actions",
+        "empty_log",
+        "invalid_log",
+        "other_game_log",
+        "stale_log",
+    ],
+)
+def test_invalid_evidence_removes_rewards(tmp_path, fault):
+    scoring = tmp_path / "scoring.json"
+    scoring.write_text('{"game_id": "test", "baseline_actions": [10]}')
+    snapshot = tmp_path / "snapshot.json"
+    log = tmp_path / "action_log.jsonl"
+    progress = {
+        "ok": True,
+        "state": "not_finished",
+        "levels_completed": 0,
+        "total_actions": 0,
+        "actions_per_level": [],
+    }
+    health = {"ok": True, "game_id": "test"}
+    if fault == "health_ok":
+        health["ok"] = 1
+    elif fault == "game_id":
+        health["game_id"] = "other"
+    elif fault == "progress_ok":
+        progress["ok"] = False
+    elif fault == "state":
+        progress["state"] = "unknown"
+    elif fault in ("levels_completed", "total_actions"):
+        del progress[fault]
+    if fault != "missing_snapshot":
+        snapshot.write_text(
+            "{" if fault == "invalid_json" else json.dumps({"health": health, "progress": progress})
+        )
+    if fault in ("empty_log", "invalid_log"):
+        log.write_text("" if fault == "empty_log" else "{}\n{")
+    elif fault in ("other_game_log", "stale_log"):
+        log.write_text(
+            json.dumps(
+                {
+                    **progress,
+                    "game_id": "other" if fault == "other_game_log" else "test",
+                    "total_actions": 1,
+                }
+            )
+        )
+    for filename in ("reward.json", "reward.txt"):
+        (tmp_path / filename).write_text("1")
+    with pytest.raises((FileNotFoundError, KeyError, ValueError)):
+        verifier.verify(None, scoring, tmp_path, snapshot=snapshot, action_log=log)
+    assert not list(tmp_path.glob("reward.*"))
+    assert json.loads((tmp_path / "metrics.json").read_text())["state"] == "error"

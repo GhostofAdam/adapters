@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 import uuid
@@ -57,7 +58,9 @@ class EnvironmentRuntime:
         # Every observation is kept, but compressed on disk rather than resident:
         # each row carries the full ASCII frames (~46KB), and a trial that stalls
         # for hundreds of thousands of actions once grew this to 34GB in memory.
-        self._observations_api = FrameStore(self._frames_path())
+        self._log_dir = Path(os.environ.get("ARC_LOG_DIR") or Path(self.workspace).parent)
+        self._log_dir.mkdir(parents=True, exist_ok=True)
+        self._observations_api = FrameStore(self._log_dir / "frames.bin")
         self._action_history: List[Dict[str, Any]] = []
         self._progress_history: List[Dict[str, Any]] = []
         self._current_level: Optional[int] = None
@@ -65,16 +68,6 @@ class EnvironmentRuntime:
         self._last_observed_state_id = ""
         self._level_progress = LevelProgressTracker()
         self._ingest_frame(self.loaded_game.last_frame, last_action="INIT")
-
-    def _frames_path(self) -> Path:
-        """Where the compressed observation history goes.
-
-        Same directory as action_log.jsonl: inside the game container, which the
-        agent has no mount into. It must stay out of reach -- it holds every
-        frame of the game.
-        """
-        log_dir = os.environ.get("ARC_LOG_DIR") or str(Path(self.workspace).parent)
-        return Path(log_dir) / "frames.bin"
 
     def cleanup(self) -> None:
         self._observations_api.close()
@@ -133,40 +126,26 @@ class EnvironmentRuntime:
 
     def _append_action_log(self, action: str) -> None:
         """Append one line to action_log.jsonl with unified format."""
-        import json
-
-        log_dir = os.environ.get("ARC_LOG_DIR") or str(Path(self.workspace).parent)
-        paths = [Path(log_dir) / "action_log.jsonl"]
-        logs_agent = Path("/logs/agent")
-        if logs_agent.is_dir() and str(logs_agent) != log_dir:
-            paths.append(logs_agent / "action_log.jsonl")
-        try:
-            env_info = self.loaded_game.environment_info
-            baseline = env_info.baseline_actions or []
-            progress = self.progress_snapshot()
-            step = max(0, len(self._action_history) - 1)
-            entry = {
-                "event": "action_result",
-                "action": action,
-                "action_data": self._parse_action_data(action),
-                "step": step,
-                "level": progress.get("levels_completed", 0),
-                "game_id": self.game_id,
-                "total_levels": len(baseline),
-                "baseline_actions": baseline,
-                "at": datetime.now(timezone.utc).isoformat(),
-                **progress,
-            }
-            self._progress_history.append(progress)
-            line = json.dumps(entry, ensure_ascii=False) + "\n"
-            for p in paths:
-                try:
-                    with open(p, "a") as f:
-                        f.write(line)
-                except Exception:
-                    pass
-        except Exception:
-            pass
+        env_info = self.loaded_game.environment_info
+        baseline = env_info.baseline_actions or []
+        progress = self.progress_snapshot()
+        step = max(0, len(self._action_history) - 1)
+        entry = {
+            "event": "action_result",
+            "action": action,
+            "action_data": self._parse_action_data(action),
+            "step": step,
+            "level": progress.get("levels_completed", 0),
+            "game_id": self.game_id,
+            "total_levels": len(baseline),
+            "baseline_actions": baseline,
+            "at": datetime.now(timezone.utc).isoformat(),
+            **progress,
+        }
+        self._progress_history.append(progress)
+        line = json.dumps(entry, ensure_ascii=False) + "\n"
+        with (self._log_dir / "action_log.jsonl").open("a", encoding="utf-8") as log:
+            log.write(line)
 
     def _available_actions(self) -> List[str]:
         available_actions_raw = self._observation.get("available_actions") or []

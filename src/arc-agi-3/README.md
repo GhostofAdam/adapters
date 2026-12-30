@@ -18,8 +18,10 @@ remains incomplete. `validation/source-manifest.json` records the vendored file 
 ## Adapter Features
 
 - Separate agent and game containers; the agent image contains no game sources.
-- Public `/action_log` excludes `baseline_actions`. Harbor uploads pinned scoring
-  metadata in `/tests/scoring.json` after agent execution, only for the verifier.
+- The game keeps its action log in its own container and serves public progress without
+  baseline actions. After stopping the agent container, Harbor snapshots the sidecar
+  over loopback and collects its evidence. A separate, offline verifier image contains
+  the scoring references in `/tests/scoring.json`.
 - Preserves `score` (levels cleared), `is_win` (0/1), and RHAE-style `efficiency` ([0,1]).
 - Transport/malformed-runtime failures are verifier errors without reward files;
   a valid game with no actions still receives zero.
@@ -43,6 +45,7 @@ remains incomplete. `validation/source-manifest.json` records the vendored file 
 │   ├── replay.py
 │   └── actions.json     # only when a reference trajectory is available
 └── tests/
+    ├── Dockerfile       # builds the standalone verifier
     ├── test.sh
     ├── verify.py
     └── scoring.json     # verifier-only baseline metadata
@@ -98,14 +101,10 @@ uv run pytest tests -q
 (cd ../.. && python3 scripts/validate_adapter.py arc-agi-3)
 ```
 
-Latest local validation: **45 tests passed** (Python 3.12.12), covering task generation,
-all 25 runtime APIs/verifiers, nine winning trajectory replays, scoring edge cases and
-error handling. See [sanitized JUnit results](validation/local-tests.xml). The wheel
-was built, installed in an isolated environment and used to generate a complete task.
-Separate [Harbor/Docker evidence and reproduction commands](validation/README.md)
-record all nine available oracle trajectories winning and all 25 no-op trials scoring
-zero, with zero execution/verifier errors.
-Neither local tests nor Docker replays establish model parity.
+The local suite passed 62 tests covering generation, all 25 game runtimes, all nine
+winning action replays, scoring boundaries and offline verification failures.
+The validation directory contains the [JUnit report](validation/local-tests.xml) and
+[Docker results and reproduction commands](validation/README.md).
 
 ## Notes & Caveats
 
@@ -115,11 +114,18 @@ Neither local tests nor Docker replays establish model parity.
   for the particular versions/seeds, not fresh model performance.
 - **Oracle acceptance is proposed:** `is_win=1` for every included game, with efficiency
   reported separately. Maintainer agreement is pending; full-oracle acceptance is not claimed.
-- **Inherited scoring is not certified official leaderboard scoring:** efficiency is
-  `sum(i * min(baseline_i / max(actions_i, 1), 1)^2) / sum(i)` with one-based weights and
-  a denominator spanning `max(total_levels, completed_level_spans)`. Missing baselines
-  for extra spans use 1, as in the original PR. Uncompleted levels stay in the denominator.
-  Agree on the primary metric and upstream evaluator before parity.
+- **Efficiency.** For completed level `i` with positive actions, the level score is
+  `min((baseline / actions) ** 2, 1.15)`. Zero actions earn zero. The game takes the
+  weighted mean over all levels (weights 1, 2, …), capped at the fraction of total
+  weight earned by positive-scoring levels. Harbor reports efficiency rounded to
+  four decimal places. See the [official scorecard](https://github.com/arcprize/ARC-AGI/blob/f2e6fee26aba92243cf768a01c8e9f08b8579a31/arc_agi/scorecard.py).
+- **Pinned baselines.** The April 14 update raised the per-level cap to 1.15 and
+  switched to the median human action count per level. The adapter applies the cap
+  and game completion ceiling. Nine pinned metadata files still use the March 24–25
+  snapshot pending comparison with an official refresh for the same version:
+  `bp35-0a0ad940`, `cd82-fb555c5d`, `ft09-0d8bbf25`, `g50t-5849a774`,
+  `lf52-271a04aa`, `ls20-9607627b`, `sb26-7fbdac44`, `tr87-cd924810`,
+  `wa30-ee6fef47`. See the [ARC Prize changelog](https://docs.arcprize.org/community/changelog).
 - **Inherited reset differences:** fresh-level resets are ignored and completed-level
   progress uses first-reach high-water marks across resets. These require fidelity
   review against the reference runner rather than an assumption of equivalence.
@@ -135,7 +141,7 @@ Neither local tests nor Docker replays establish model parity.
 
 ## Installation / Prerequisites
 
-Python 3.12+, uv, and Docker with Compose v2 for Harbor trials. Install Harbor separately.
+Python 3.12+, uv, and Docker with Compose v2 for Harbor trials. The Docker checks use Harbor 0.32.0.
 Use a Harbor revision with Claude Code `tools` support for `claude-code.yaml` and pin it.
 No API credentials are needed for unit/runtime checks or oracle replays. Model credentials
 are needed only for the agreed model experiments.
@@ -147,7 +153,8 @@ are needed only for the agreed model experiments.
   errors outside the valid-score denominator.
 - Unknown `tools`: install the separate Harbor core prerequisite before model runs.
 - OOM/slow builds: lower concurrency. Each game service is capped at four CPUs and 4 GiB.
-- Keep game logs in a sibling of the agent log directory, not under its visible mount.
+- Trial artifacts include `artifacts/logs/game/action_log.jsonl` and
+  `artifacts/tmp/arc_verifier_snapshot.json`. Default Docker mounting is sufficient.
 
 ## Citation
 

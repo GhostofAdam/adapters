@@ -14,6 +14,7 @@ from pathlib import Path
 TEMPLATE_DIR = Path(__file__).parent / "task-template"
 GAMES_FILE = Path(__file__).parent / "games.json"
 RUNTIME_DIR = Path(__file__).parent / "arc-runtime-env"
+CACHE_PATTERNS = ("__pycache__", "*.pyc", ".ruff_cache", ".pytest_cache")
 
 
 class ArcAgi3Adapter:
@@ -54,7 +55,10 @@ class ArcAgi3Adapter:
         │   │   ├── harness-assets/
         │   │   └── arc-runtime-env/       # runtime + games/<game-id>/
         │   └── tests/
-        │       └── test.sh
+        │       ├── Dockerfile             # separate verifier image
+        │       ├── test.sh
+        │       ├── verify.py
+        │       └── scoring.json
         └── ...
         """
         games: list[dict] = json.loads(GAMES_FILE.read_text(encoding="utf-8"))
@@ -83,7 +87,9 @@ class ArcAgi3Adapter:
         if task_dir.exists():
             shutil.rmtree(task_dir)
 
-        shutil.copytree(TEMPLATE_DIR, task_dir)
+        shutil.copytree(
+            TEMPLATE_DIR, task_dir, ignore=shutil.ignore_patterns(*CACHE_PATTERNS)
+        )
         self._copy_runtime(game["game_id"], task_dir / "environment")
         metadata = json.loads(
             (RUNTIME_DIR / "games" / game["game_id"] / "metadata.json").read_text()
@@ -91,7 +97,7 @@ class ArcAgi3Adapter:
         baselines = metadata["baseline_actions"]
         if len(baselines) != game["total_levels"]:
             raise ValueError(f"Baseline/level count mismatch: {game['game_id']}")
-        # Harbor uploads tests only for verification, after agent execution.
+        # The separate verifier image is built from tests/.
         # Never copy these scoring references into the agent image or public HTTP API.
         (task_dir / "tests" / "scoring.json").write_text(
             json.dumps({"game_id": game["game_id"], "baseline_actions": baselines}) + "\n"
@@ -117,6 +123,10 @@ class ArcAgi3Adapter:
         shutil.copytree(
             RUNTIME_DIR,
             target,
-            ignore=shutil.ignore_patterns("games", "tests", "__pycache__", "*.pyc"),
+            ignore=shutil.ignore_patterns("games", "tests", *CACHE_PATTERNS),
         )
-        shutil.copytree(RUNTIME_DIR / "games" / game_id, target / "games" / game_id)
+        shutil.copytree(
+            RUNTIME_DIR / "games" / game_id,
+            target / "games" / game_id,
+            ignore=shutil.ignore_patterns(*CACHE_PATTERNS),
+        )

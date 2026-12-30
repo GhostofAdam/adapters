@@ -13,7 +13,7 @@ WORKDIR /app
 
 COPY arc-runtime-env /app/arc-runtime-env
 RUN pip install --no-cache-dir /app/arc-runtime-env \
-    && mkdir -p /opt/arc \
+    && mkdir -p /opt/arc /logs/game \
     && cp -r /app/arc-runtime-env/games /opt/arc/games
 
 EXPOSE 8000
